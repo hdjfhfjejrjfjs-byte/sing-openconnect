@@ -1,0 +1,53 @@
+[package]
+name = "sing-openconnect"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Pure-Rust Tokio async multi-vendor SSL/DTLS/ESP VPN client (AnyConnect, GlobalProtect, Fortinet, F5, Pulse, Juniper oNCP) for sing-box"
+
+[dependencies]
+sing = { git = "https://github.com/hdjfhfjejrjfjs-byte/sing.git", branch = "v5" }
+aes = "0.8"
+aes-gcm = "0.10"
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+cbc = { version = "0.1", features = ["alloc"] }
+ccm = "0.5"
+chacha20poly1305 = "0.10"
+cipher = "0.4"
+des = "0.8"
+flate2 = "1"
+futures = "0.3"
+hex = "0.4"
+hmac = "0.12"
+http = "1"
+httparse = "1"
+lz4_flex = "0.11"
+md-5 = "0.10"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+p384 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+p521 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+parking_lot = "0.12"
+percent-encoding = "2"
+quick-xml = "0.37"
+rama-boring = "0.9"
+rama-boring-tokio = "0.9"
+rand = "0.8"
+regex = "1"
+roxmltree = "0.20"
+rsa = { version = "0.9", features = ["sha2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1.43", features = ["full"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+zeroize = "1"
+
+[dev-dependencies]
+rcgen = "0.13"
