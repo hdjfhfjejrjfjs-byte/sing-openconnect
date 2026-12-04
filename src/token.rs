@@ -640,7 +640,7 @@ fn decrypt_securid_v3_token(token: &mut SecurIdToken, password: &str, raw_dev: &
     let mut payload = v3.encrypted_payload;
     let mut dec = Decryptor::<Aes128>::new_from_slices(&dec_key, &v3.nonce)
         .map_err(|e| OpenConnectError::Token(e.to_string()))?;
-    for chunk in payload.chunks_exact_mut(16) {
+    for chunk in payload.as_chunks_mut::<16>().0 {
         dec.decrypt_block_mut(GenericArray::from_mut_slice(chunk));
     }
 

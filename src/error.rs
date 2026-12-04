@@ -23,6 +23,12 @@ pub enum OpenConnectError {
     #[error("authentication failed: {0}")]
     AuthFailed(String),
 
+    #[error("authentication failed: {message}")]
+    RetryableAuth {
+        message: String,
+        clear_password_cache: bool,
+    },
+
     #[error("authentication cancelled")]
     AuthCancelled,
 

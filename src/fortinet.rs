@@ -174,7 +174,8 @@ async fn authenticate_fortinet(ctx: &mut SessionContext<'_>) -> Result<String> {
         .form_values
         .get("credential")
         .cloned()
-        .unwrap_or_else(|| ctx.options.password.clone());
+        .or_else(|| ctx.cached_password())
+        .unwrap_or_default();
 
     let mut login_pairs = vec![
         ("ajax".to_string(), "1".to_string()),
@@ -258,9 +259,14 @@ async fn authenticate_fortinet(ctx: &mut SessionContext<'_>) -> Result<String> {
             continue;
         }
 
-        return Err(OpenConnectError::AuthFailed(
-            "Fortinet logincheck did not issue SVPNCOOKIE".to_string(),
-        ));
+        let clear_password_cache = fortinet_logincheck_clears_password_cache(&resp.body);
+        if clear_password_cache {
+            ctx.clear_cached_password();
+        }
+        return Err(OpenConnectError::RetryableAuth {
+            message: "logincheck returned neither SVPNCOOKIE nor a challenge".to_string(),
+            clear_password_cache,
+        });
     }
 
     Err(OpenConnectError::AuthFailed(
@@ -645,4 +651,42 @@ fn parse_fortinet_kv_response(body: &str) -> std::collections::HashMap<String, S
         out.insert(cap[1].to_string(), cap[2].trim().to_string());
     }
     out
+}
+
+/// Extracts `sslvpnerrmsgkey` from HTML comments (`<!-- ... -->`) in Fortinet `/remote/logincheck`
+/// responses (`parseFortinetHTMLErrorKey` parity).
+pub fn parse_fortinet_html_error_key(content: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(content);
+    let mut rest = text.as_ref();
+    while let Some(start) = rest.find("<!--") {
+        let after_open = &rest[start + 4..];
+        let (comment, next_rest) = match after_open.find("-->") {
+            Some(end) => (&after_open[..end], &after_open[end + 3..]),
+            None => (after_open, ""),
+        };
+        for line in comment.split('\n') {
+            if let Some((name, value)) = line.trim().split_once('=')
+                && name.trim().eq_ignore_ascii_case("sslvpnerrmsgkey")
+            {
+                let trimmed_val = value.trim();
+                if !trimmed_val.is_empty() {
+                    return Some(trimmed_val.to_string());
+                }
+            }
+        }
+        rest = next_rest;
+    }
+    None
+}
+
+/// Returns `true` only when Fortinet explicitly rejected the credentials with
+/// `(sslvpn_login_)permission_denied` or `(sslvpn_login_)unknown_user`, preserving cached
+/// passwords across transient gateway/logincheck failures (`a72ef1d` parity).
+pub fn fortinet_logincheck_clears_password_cache(content: &[u8]) -> bool {
+    let Some(raw_key) = parse_fortinet_html_error_key(content) else {
+        return false;
+    };
+    let lower = raw_key.to_ascii_lowercase();
+    let normalized = lower.strip_prefix("sslvpn_login_").unwrap_or(lower.as_str());
+    matches!(normalized, "permission_denied" | "unknown_user")
 }

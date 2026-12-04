@@ -241,13 +241,13 @@ impl EspSa {
         match self.encryption {
             EspEncryption::Aes128Cbc => {
                 let mut enc = Encryptor::<Aes128>::new_from_slices(&self.enc_key, iv).unwrap();
-                for chunk in blocks.chunks_exact_mut(16) {
+                for chunk in blocks.as_chunks_mut::<16>().0 {
                     enc.encrypt_block_mut(GenericArray::from_mut_slice(chunk));
                 }
             }
             EspEncryption::Aes256Cbc => {
                 let mut enc = Encryptor::<Aes256>::new_from_slices(&self.enc_key, iv).unwrap();
-                for chunk in blocks.chunks_exact_mut(16) {
+                for chunk in blocks.as_chunks_mut::<16>().0 {
                     enc.encrypt_block_mut(GenericArray::from_mut_slice(chunk));
                 }
             }
@@ -270,13 +270,13 @@ impl EspSa {
         match self.encryption {
             EspEncryption::Aes128Cbc => {
                 let mut dec = Decryptor::<Aes128>::new_from_slices(&self.enc_key, iv).unwrap();
-                for chunk in blocks.chunks_exact_mut(16) {
+                for chunk in blocks.as_chunks_mut::<16>().0 {
                     dec.decrypt_block_mut(GenericArray::from_mut_slice(chunk));
                 }
             }
             EspEncryption::Aes256Cbc => {
                 let mut dec = Decryptor::<Aes256>::new_from_slices(&self.enc_key, iv).unwrap();
-                for chunk in blocks.chunks_exact_mut(16) {
+                for chunk in blocks.as_chunks_mut::<16>().0 {
                     dec.decrypt_block_mut(GenericArray::from_mut_slice(chunk));
                 }
             }
@@ -564,12 +564,12 @@ pub fn is_gp_esp_probe_reply(
 
 pub fn ipv4_checksum(bytes: &[u8]) -> u16 {
     let mut sum = 0u32;
-    let mut chunks = bytes.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
+    let (pairs, rem) = bytes.as_chunks::<2>();
+    for c in pairs {
+        sum += u16::from_be_bytes(*c) as u32;
     }
-    if let [rem] = chunks.remainder() {
-        sum += u32::from(*rem) << 8;
+    if let [last] = rem {
+        sum += u32::from(*last) << 8;
     }
     while (sum >> 16) != 0 {
         sum = (sum & 0xffff) + (sum >> 16);

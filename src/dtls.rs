@@ -1573,19 +1573,19 @@ fn encrypt_dtls_record(
             match prot {
                 RecordProtection::Aes128CbcSha1 => {
                     let mut enc = Encryptor::<Aes128>::new_from_slices(key, &iv).unwrap();
-                    for chunk in cbc_buf.chunks_exact_mut(16) {
+                    for chunk in cbc_buf.as_chunks_mut::<16>().0 {
                         enc.encrypt_block_mut(GenericArray::from_mut_slice(chunk));
                     }
                 }
                 RecordProtection::Aes256CbcSha1 => {
                     let mut enc = Encryptor::<Aes256>::new_from_slices(key, &iv).unwrap();
-                    for chunk in cbc_buf.chunks_exact_mut(16) {
+                    for chunk in cbc_buf.as_chunks_mut::<16>().0 {
                         enc.encrypt_block_mut(GenericArray::from_mut_slice(chunk));
                     }
                 }
                 RecordProtection::Des3CbcSha1 => {
                     let mut enc = Encryptor::<TdesEde3>::new_from_slices(key, &iv).unwrap();
-                    for chunk in cbc_buf.chunks_exact_mut(8) {
+                    for chunk in cbc_buf.as_chunks_mut::<8>().0 {
                         enc.encrypt_block_mut(GenericArray::from_mut_slice(chunk));
                     }
                 }
@@ -1687,19 +1687,19 @@ fn decrypt_dtls_record(
             match prot {
                 RecordProtection::Aes128CbcSha1 => {
                     let mut dec = Decryptor::<Aes128>::new_from_slices(key, iv).unwrap();
-                    for chunk in buf.chunks_exact_mut(16) {
+                    for chunk in buf.as_chunks_mut::<16>().0 {
                         dec.decrypt_block_mut(GenericArray::from_mut_slice(chunk));
                     }
                 }
                 RecordProtection::Aes256CbcSha1 => {
                     let mut dec = Decryptor::<Aes256>::new_from_slices(key, iv).unwrap();
-                    for chunk in buf.chunks_exact_mut(16) {
+                    for chunk in buf.as_chunks_mut::<16>().0 {
                         dec.decrypt_block_mut(GenericArray::from_mut_slice(chunk));
                     }
                 }
                 RecordProtection::Des3CbcSha1 => {
                     let mut dec = Decryptor::<TdesEde3>::new_from_slices(key, iv).unwrap();
-                    for chunk in buf.chunks_exact_mut(8) {
+                    for chunk in buf.as_chunks_mut::<8>().0 {
                         dec.decrypt_block_mut(GenericArray::from_mut_slice(chunk));
                     }
                 }

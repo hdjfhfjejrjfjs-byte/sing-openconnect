@@ -1068,3 +1068,140 @@ async fn test_interactive_pending_auth_challenge_completion() {
     client.close().await;
     srv_jh.abort();
 }
+
+#[tokio::test]
+async fn test_fortinet_password_cache_clearing_parity() {
+    use sing_openconnect::fortinet::{
+        fortinet_logincheck_clears_password_cache, parse_fortinet_html_error_key,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Unit verification of HTML comment `sslvpnerrmsgkey` extraction and cache policy
+    let denied_html = b"<html><body><!--\nsslvpnerrmsgkey = sslvpn_login_permission_denied\n-->Login failed</body></html>";
+    assert_eq!(
+        parse_fortinet_html_error_key(denied_html).as_deref(),
+        Some("sslvpn_login_permission_denied")
+    );
+    assert!(fortinet_logincheck_clears_password_cache(denied_html));
+
+    let unknown_html = b"<!-- sslvpnerrmsgkey=sslvpn_login_unknown_user -->";
+    assert!(fortinet_logincheck_clears_password_cache(unknown_html));
+
+    let transient_html = b"<!-- sslvpnerrmsgkey=sslvpn_login_too_many_attempts -->";
+    assert!(!fortinet_logincheck_clears_password_cache(transient_html));
+    assert!(!fortinet_logincheck_clears_password_cache(b"<html>transient error</html>"));
+
+    // 2. Supervisor E2E:
+    //    - Attempt 1 returns transient error (`too_many_attempts`) -> cached password is KEPT!
+    //    - Attempt 2 auto-submits cached password again, server returns `sslvpn_login_permission_denied` -> cached password CLEARED!
+    //    - Attempt 3 prompts interactive `PendingAuthChallenge` because password cache was cleared!
+    let (acceptor, ca_pem) = generate_test_tls_acceptor();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let logincheck_calls = Arc::new(AtomicUsize::new(0));
+    let calls_srv = Arc::clone(&logincheck_calls);
+
+    let srv_jh = tokio::spawn(async move {
+        loop {
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
+            let acc = acceptor.clone();
+            let calls = Arc::clone(&calls_srv);
+            tokio::spawn(async move {
+                let Ok(mut tls) = rama_boring_tokio::accept(&acc, tcp).await else {
+                    return;
+                };
+                loop {
+                    let mut raw = Vec::new();
+                    let mut tmp = [0u8; 2048];
+                    let hdr_end = loop {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                        let Ok(n) = tls.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                    };
+                    let hdr_s = String::from_utf8_lossy(&raw[..hdr_end]).into_owned();
+                    let cl = hdr_s
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    let mut body = raw[hdr_end..].to_vec();
+                    while body.len() < cl {
+                        let n = tls.read(&mut tmp).await.unwrap();
+                        body.extend_from_slice(&tmp[..n]);
+                    }
+                    if hdr_s.starts_with("GET /remote/login") {
+                        let r = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+                        let _ = tls.write_all(r.as_bytes()).await;
+                    } else if hdr_s.starts_with("POST /remote/logincheck") {
+                        let call_no = calls.fetch_add(1, Ordering::SeqCst) + 1;
+                        let body_s = String::from_utf8_lossy(&body[..cl]);
+                        assert!(body_s.contains("credential=initial_secret"));
+                        let payload = if call_no == 1 {
+                            "<!-- sslvpnerrmsgkey=sslvpn_login_too_many_attempts -->retry"
+                        } else {
+                            "<!-- sslvpnerrmsgkey=sslvpn_login_permission_denied -->denied"
+                        };
+                        let r = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{}",
+                            payload.len(),
+                            payload
+                        );
+                        let _ = tls.write_all(r.as_bytes()).await;
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    let client = Client::new(ClientOptions {
+        flavor: Flavor::Fortinet,
+        server: format!("https://127.0.0.1:{port}"),
+        server_name: "localhost".to_string(),
+        username: "forti_user".to_string(),
+        password: "initial_secret".to_string(),
+        ca_pem,
+        transport_mode: TransportMode::TlsOnly,
+        reconnect: ReconnectPolicy {
+            enabled: true,
+            initial_delay: Duration::from_millis(20),
+            max_delay: Duration::from_millis(50),
+            max_retries: 5,
+        },
+        ..Default::default()
+    })
+    .unwrap();
+
+    let mut ch_rx = client.subscribe_auth_challenge();
+    client.start().unwrap();
+
+    let pending = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(ch) = ch_rx.borrow().clone() {
+                return ch;
+            }
+            ch_rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("3rd attempt must prompt interactive challenge after permission_denied");
+
+    assert_eq!(logincheck_calls.load(Ordering::SeqCst), 2);
+    assert_eq!(pending.form.as_ref().unwrap().id, "fortinet_login");
+
+    client.close().await;
+    srv_jh.abort();
+}

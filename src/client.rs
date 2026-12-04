@@ -38,6 +38,7 @@ struct SharedState {
     rx_bytes: AtomicU64,
 
     pending_slot: Mutex<Option<PendingChallengeSlot>>,
+    cached_password: Mutex<Option<String>>,
     challenge_tx: watch::Sender<Option<PendingAuthChallenge>>,
     transport_tx: watch::Sender<String>,
     cipher_suite: Mutex<String>,
@@ -149,6 +150,25 @@ impl<'a> SessionContext<'a> {
         self.shared.tx_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
     }
 
+    pub fn cached_password(&self) -> Option<String> {
+        self.shared
+            .cached_password
+            .lock()
+            .clone()
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn set_cached_password(&self, password: impl Into<String>) {
+        let pw = password.into();
+        if !pw.is_empty() {
+            *self.shared.cached_password.lock() = Some(pw);
+        }
+    }
+
+    pub fn clear_cached_password(&self) {
+        *self.shared.cached_password.lock() = None;
+    }
+
     pub async fn deliver_inbound(&self, payload: &[u8]) -> Result<()> {
         if payload.is_empty() {
             return Ok(());
@@ -242,6 +262,16 @@ impl<'a> SessionContext<'a> {
             if slot.as_ref().is_some_and(|s| s.challenge.challenge_id == cid) {
                 *slot = None;
                 let _ = self.shared.challenge_tx.send(None);
+            }
+        }
+        if let Ok(ref resp) = wait_res {
+            for key in ["password", "credential", "passwd"] {
+                if let Some(pw) = resp.form_values.get(key)
+                    && !pw.is_empty()
+                {
+                    self.set_cached_password(pw.clone());
+                    break;
+                }
             }
         }
         wait_res
@@ -346,6 +376,7 @@ impl<'a> SessionContext<'a> {
                 AuthFieldType::Password => {
                     let is_otp = is_otp_field(&lname, &llabel, message) || password_index >= 1;
                     password_index += 1;
+                    let primary_pw = self.cached_password();
                     if is_otp {
                         if let Some(ref mut tg) = self.token_gen
                             && tg.can_generate(message)
@@ -353,13 +384,15 @@ impl<'a> SessionContext<'a> {
                             values.insert(field.name.clone(), tg.generate(message)?);
                         } else if !self.options.secondary_password.is_empty() {
                             values.insert(field.name.clone(), self.options.secondary_password.clone());
-                        } else if password_index == 1 && !self.options.password.is_empty() {
-                            values.insert(field.name.clone(), self.options.password.clone());
+                        } else if password_index == 1
+                            && let Some(pw) = primary_pw
+                        {
+                            values.insert(field.name.clone(), pw);
                         } else {
                             missing_required = true;
                         }
-                    } else if !self.options.password.is_empty() {
-                        values.insert(field.name.clone(), self.options.password.clone());
+                    } else if let Some(pw) = primary_pw {
+                        values.insert(field.name.clone(), pw);
                     } else {
                         missing_required = true;
                     }
@@ -629,6 +662,7 @@ impl Client {
         let (outbound_tx, outbound_rx) = mpsc::channel(1024);
         let (inbound_tx, inbound_rx) = mpsc::channel(1024);
 
+        let initial_cached_pw = (!options.password.is_empty()).then(|| options.password.clone());
         let shared = Arc::new(SharedState {
             options: Arc::new(options),
             server_host,
@@ -644,6 +678,7 @@ impl Client {
             tx_bytes: AtomicU64::new(0),
             rx_bytes: AtomicU64::new(0),
             pending_slot: Mutex::new(None),
+            cached_password: Mutex::new(initial_cached_pw),
             challenge_tx,
             transport_tx,
             cipher_suite: Mutex::new(String::new()),
@@ -998,6 +1033,15 @@ async fn run_supervisor_loop(
                 }
             }
             Err(err) => {
+                if matches!(
+                    err,
+                    OpenConnectError::RetryableAuth {
+                        clear_password_cache: true,
+                        ..
+                    }
+                ) {
+                    *shared.cached_password.lock() = None;
+                }
                 shared.logger.warn(&format!("openconnect session ended: {err}"));
                 if err.is_permanent() || !shared.options.reconnect.enabled {
                     *shared.state_label.lock() = format!("error: {err}");
